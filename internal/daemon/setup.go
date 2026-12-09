@@ -29,8 +29,12 @@ func (d *Daemon) SetSetup(f SetupFuncs) { d.setup = f }
 func InitVault(key *[32]byte, salt []byte) error {
 	initMu.Lock()
 	defer initMu.Unlock()
-	return initLocked(key, salt)
+	_, err := initLocked(key, salt)
+	return err
 }
+
+// afterInitSave is a test seam: it runs between hosts.toml being saved and its hash being approved.
+var afterInitSave func()
 
 // ErrInitialized means a vault already exists; nothing was changed.
 var ErrInitialized = errors.New("already initialized")
@@ -44,40 +48,59 @@ var initMu sync.Mutex // serializes vault creation (and the keyring write that f
 func InitVaultKeyring(key *[32]byte) error {
 	initMu.Lock()
 	defer initMu.Unlock()
-	if err := initLocked(key, nil); err != nil {
+	created, err := initLocked(key, nil)
+	if err != nil {
 		return err
 	}
 	if err := vault.KeyringSet(key); err != nil {
 		os.Remove(paths.Vault())
+		if created { // a retry must import and save fresh bytes, not approve a file re-read later
+			os.Remove(paths.Hosts())
+			os.RemoveAll(paths.Approved())
+		}
 		return err
 	}
 	return nil
 }
 
-func initLocked(key *[32]byte, salt []byte) error {
+// initLocked reports whether it created hosts.toml.
+func initLocked(key *[32]byte, salt []byte) (bool, error) {
 	if _, err := os.Stat(paths.Vault()); err == nil {
-		return ErrInitialized
+		return false, ErrInitialized
 	}
 	for _, dir := range []string{paths.Config(), paths.State(), paths.Out()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
+			return false, err
 		}
 	}
+	created := false
+	var hb []byte // the bytes of hosts.toml this init approves
 	if _, err := os.Stat(paths.Hosts()); errors.Is(err, os.ErrNotExist) {
 		cfg := &hosts.Config{Hosts: map[string]*hosts.Host{}}
 		home, _ := os.UserHomeDir()
 		if imported, err := hosts.ImportSSHConfig(filepath.Join(home, ".ssh", "config")); err == nil {
 			cfg.Hosts = imported
 		}
-		if err := cfg.Save(paths.Hosts()); err != nil {
-			return err
+		saved, err := cfg.Save(paths.Hosts())
+		if err != nil {
+			return false, err
 		}
+		hb, created = saved, true
+		if afterInitSave != nil {
+			afterInitSave()
+		}
+	} else {
+		hb = readOnce(paths.Hosts())
 	}
-	err := vault.Create(paths.Vault(), key, salt, &vault.Data{ConfigHash: ConfigHash()})
+	rb := readOnce(paths.Rules())
+	err := vault.Create(paths.Vault(), key, salt, &vault.Data{ConfigHash: HashConfigBytes(hb, rb)})
+	if err == nil {
+		saveApprovedBytes(hb, rb)
+	}
 	if errors.Is(err, os.ErrExist) {
-		return ErrInitialized
+		return false, ErrInitialized
 	}
-	return err
+	return created, err
 }
 
 type setupState struct {

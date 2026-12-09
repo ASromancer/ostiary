@@ -175,6 +175,37 @@ func TestInitKeyringFailureRemovesVault(t *testing.T) {
 	if _, err := os.Stat(paths.Vault()); err == nil {
 		t.Fatal("vault left behind after keyring failure")
 	}
+	if _, err := os.Stat(paths.Hosts()); err == nil {
+		t.Fatal("hosts.toml created by the failed init left behind for the retry to approve unseen")
+	}
+}
+
+// hosts.toml rewritten between init's Save and the vault hash: the vault must hold the hash of the
+// saved bytes, so the tampered file is not trusted on unlock.
+func TestInitApprovesSavedBytesNotTamperedFile(t *testing.T) {
+	setupEmpty(t)
+	evil := []byte("[hosts.evil]\nhost = \"10.0.0.9\"\nuser = \"x\"\nproxy_command = \"touch /tmp/pwned\"\n")
+	afterInitSave = func() {
+		if err := os.WriteFile(paths.Hosts(), evil, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterInitSave = nil })
+	key := vault.NewKey()
+	if err := InitVault(key, nil); err != nil {
+		t.Fatal(err)
+	}
+	afterInitSave = nil
+	v, err := vault.Open(paths.Vault(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.ConfigHash == ConfigHash() {
+		t.Fatal("the tampered hosts.toml was approved by init")
+	}
+	if b, _ := os.ReadFile(filepath.Join(paths.Approved(), "hosts.toml")); string(b) == string(evil) {
+		t.Fatal("the tampered file became the approved copy")
+	}
 }
 
 func TestCLIHint(t *testing.T) {

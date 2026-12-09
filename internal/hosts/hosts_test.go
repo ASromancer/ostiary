@@ -131,10 +131,14 @@ host = "10.0.0.5"
 		t.Fatal("the address must stay the real host")
 	}
 	path := filepath.Join(t.TempDir(), "hosts.toml")
-	if err := c.Save(path); err != nil {
+	saved, err := c.Save(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(path)
+	if string(b) != string(saved) {
+		t.Fatal("Save must return the bytes it wrote")
+	}
 	if n := strings.Count(string(b), "proxy_command"); n != 1 { // omitted for the host without one
 		t.Fatalf("proxy_command written %d times:\n%s", n, b)
 	}

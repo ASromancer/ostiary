@@ -267,11 +267,11 @@ func HashConfigBytes(hosts, rules []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// saveApproved keeps a copy of hosts.toml and rules.toml as last approved
-// (0600), for the reload diff. A missing source removes its copy.
-func saveApproved() { saveApprovedBytes(readOnce(paths.Hosts()), readOnce(paths.Rules())) }
+// afterHostSave is a test seam: it runs between hosts.toml being saved and its hash being approved.
+var afterHostSave func()
 
-// saveApprovedBytes stores the given contents as the approved copies; nil removes a copy.
+// saveApprovedBytes keeps the given contents of hosts.toml and rules.toml as the last approved
+// copies (0600), for the reload diff; nil removes a copy.
 func saveApprovedBytes(hb, rb []byte) {
 	dir := paths.Approved()
 	if err := os.MkdirAll(dir, 0o700); err != nil {

@@ -272,8 +272,7 @@ func (d *Daemon) admin(a *AdminArgs, data any, r *AdminReply) error {
 		} else if err != nil {
 			return fmt.Errorf("OS keyring unavailable (%v); choose a passphrase instead", err)
 		}
-		r.Out = "vault created: " + paths.Vault()
-		saveApproved()
+		r.Out = "vault created: " + paths.Vault() // InitVault saved the approved copy of the bytes it hashed
 		err := d.loadConfig()
 		if err == nil {
 			err = d.unlock(key, salt)
@@ -363,7 +362,8 @@ func (d *Daemon) admin(a *AdminArgs, data any, r *AdminReply) error {
 			r.Out += fmt.Sprintf(" (the dialog cannot be shown right now: %v; run 'ostiary doctor')", authNow)
 		}
 	case "host-set", "host-rm":
-		if d.userOnly || ConfigHash() != d.data.ConfigHash {
+		hb0, rb0 := readOnce(paths.Hosts()), readOnce(paths.Rules())
+		if d.userOnly || HashConfigBytes(hb0, rb0) != d.data.ConfigHash {
 			return errors.New("hosts.toml or rules.toml changed on disk; review the change and run 'ostiary reload' first")
 		}
 		cfg := &hosts.Config{Hosts: map[string]*hosts.Host{}}
@@ -384,13 +384,19 @@ func (d *Daemon) admin(a *AdminArgs, data any, r *AdminReply) error {
 			}
 			cfg.Hosts[a.Name] = a.Host
 		}
-		if err := cfg.Save(paths.Hosts()); err != nil {
+		saved, err := cfg.Save(paths.Hosts())
+		if err != nil {
 			return err
 		}
+		if afterHostSave != nil {
+			afterHostSave()
+		}
+		// Approve the bytes Save wrote (and the rules.toml verified above), not whatever is on disk
+		// now: a file replaced after Save then differs from the approved hash and is refused.
 		d.cfg = cfg
-		d.data.ConfigHash = ConfigHash()
+		d.data.ConfigHash = HashConfigBytes(saved, rb0)
 		d.loadedHash = d.data.ConfigHash
-		saveApproved()
+		saveApprovedBytes(saved, rb0)
 		r.Out = "saved " + paths.Hosts()
 	case "key-gen":
 		if _, exists := d.data.Keys[a.Name]; exists {

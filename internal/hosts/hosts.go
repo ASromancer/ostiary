@@ -148,20 +148,38 @@ func NormalizeTarget(t string) (string, error) {
 	return net.JoinHostPort(strings.ToLower(host), strconv.Itoa(n)), nil
 }
 
-func (c *Config) Save(path string) error {
+// Save writes the config atomically (a private temp file in the same directory, then a rename) and
+// returns the exact bytes it wrote: callers that approve the config must hash these, never re-read
+// the file, which another process may have replaced in the meantime.
+func (c *Config) Save(path string) ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteString("# ostiary hosts. Edit, then run 'ostiary reload' to apply.\n\n")
 	if err := toml.NewEncoder(&b).Encode(c); err != nil {
-		return err
+		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b.Bytes(), 0o600); err != nil {
-		return err
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp") // 0600, exclusive: never follows a planted name
+	if err != nil {
+		return nil, err
 	}
-	return os.Rename(tmp, path)
+	_, werr := f.Write(b.Bytes())
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(f.Name(), path)
+	}
+	if werr != nil {
+		os.Remove(f.Name())
+		return nil, werr
+	}
+	return b.Bytes(), nil
 }
 
 // Repo is a .ostiary.toml found in the working directory or above.
