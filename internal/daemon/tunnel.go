@@ -125,10 +125,12 @@ func (d *Daemon) closeTunnelsIf(reason string, drop func(*tunnelEntry) bool) {
 }
 
 // hostSig identifies what a tunnel's SSH connection depends on.
-func hostSig(h *hosts.Host) string { return fmt.Sprintf("%s|%d|%s|%s", h.Host, h.Port, h.User, h.Key) }
+func hostSig(h *hosts.Host) string {
+	return fmt.Sprintf("%s|%d|%s|%s|%q", h.Host, h.Port, h.User, h.Key, h.ProxyCommand)
+}
 
 // pruneTunnels closes tunnels that the config or vault no longer allows: the host
-// is gone, its address, user or key changed, the target left the allow-list, agent
+// is gone, its address, user, key or proxy_command changed, the target left the allow-list, agent
 // access is off, the effective profile (with the repo cap) is readonly, or the key was removed.
 func (d *Daemon) pruneTunnels() {
 	d.mu.Lock()

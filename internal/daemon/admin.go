@@ -116,7 +116,11 @@ func (s *Service) Begin(a *BeginArgs, r *BeginReply) error {
 		if h == nil {
 			return fmt.Errorf("unknown host %q", a.Name)
 		}
-		key, err := sshconn.FetchHostKey(h.Addr())
+		proxy, err := s.d.proxy(h) // Begin runs before the human approves: only an approved proxy_command
+		if err != nil {
+			return err
+		}
+		key, err := sshconn.FetchHostKey(h.Addr(), proxy)
 		if err != nil {
 			return fmt.Errorf("fetch host key from %s: %w", h.Addr(), err)
 		}
@@ -236,8 +240,12 @@ func (d *Daemon) adminMessage(a *AdminArgs, data any) string {
 				key += " (password)"
 			}
 			d.mu.Unlock()
-			return fmt.Sprintf("save host %s (%s@%s, profile %s, agent access %v, key=%s, allow=%q, deny=%q)",
+			msg := fmt.Sprintf("save host %s (%s@%s, profile %s, agent access %v, key=%s, allow=%q, deny=%q",
 				a.Name, h.User, h.Addr(), h.EffectiveProfile(), h.Agent, key, h.Allow, h.Deny)
+			if h.ProxyCommand != "" { // runs on this machine at every connect: the human must see it
+				msg += fmt.Sprintf(", proxy_command=%q", h.ProxyCommand)
+			}
+			return msg + ")"
 		}
 	}
 	return strings.TrimSpace("ostiary " + a.Op + " " + a.Name)
@@ -307,9 +315,20 @@ func (d *Daemon) admin(a *AdminArgs, data any, r *AdminReply) error {
 		if tk == nil || tk.hash != approvedHash {
 			return errors.New("cấu hình đã thay đổi sau khi bạn xem — hãy xem lại")
 		}
+		old, _, _, _ := d.snapshot()
 		if err := d.loadConfigBytes(hb, rb); err != nil {
 			return err
 		}
+		cfg, _, _, _ := d.snapshot()
+		var changed []string // a pooled connection must not outlive its address, user, key or proxy
+		if old != nil {
+			for name, h := range old.Hosts {
+				if n := cfg.Hosts[name]; n == nil || hostSig(n) != hostSig(h) {
+					changed = append(changed, name)
+				}
+			}
+		}
+		d.dropConns(changed...)
 		authNow = d.reloadAuth()
 	}
 	if a.Op == "trust" {
@@ -370,6 +389,7 @@ func (d *Daemon) admin(a *AdminArgs, data any, r *AdminReply) error {
 		}
 		d.cfg = cfg
 		d.data.ConfigHash = ConfigHash()
+		d.loadedHash = d.data.ConfigHash
 		saveApproved()
 		r.Out = "saved " + paths.Hosts()
 	case "key-gen":

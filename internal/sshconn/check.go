@@ -32,8 +32,7 @@ func (p *Pool) Check(ctx context.Context, t Target, noAuth string) []Stage {
 		return append(out, Stage{Stage: stage, Ms: ms(start), Code: code, Err: msg})
 	}
 	start := time.Now()
-	d := net.Dialer{Timeout: tcpTimeout}
-	conn, err := d.DialContext(ctx, "tcp", t.Addr)
+	conn, err := dial(ctx, t.Addr, t.Proxy) // with a proxy, "tcp" means the command started
 	if err != nil {
 		return fail("tcp", start, err)
 	}
@@ -64,6 +63,9 @@ func (p *Pool) Check(ctx context.Context, t Target, noAuth string) []Stage {
 		timeout = min(timeout, time.Until(dl))
 	}
 	c, err := handshake(conn, t.Addr, cfg, timeout)
+	if err != nil && !errors.Is(err, errNoAuth) {
+		err = explain(conn, err)
+	}
 	switch {
 	case keyAt.IsZero(): // the server never got as far as presenting a key
 		return fail("hostkey", hsStart, ctxErr(ctx, err))

@@ -26,8 +26,9 @@ const (
 )
 
 type Target struct {
-	Name, Addr, User string
+	Name, Addr, User string // Addr is the real host:port: known_hosts is checked against it, proxied or not
 	Auth             ssh.AuthMethod
+	Proxy            string // expanded proxy_command; "" dials Addr over TCP
 }
 
 type Pool struct {
@@ -120,11 +121,7 @@ func (p *Pool) client(t Target) (*ssh.Client, error) {
 		return nil, err
 	}
 	cfg := &ssh.ClientConfig{User: t.User, Auth: []ssh.AuthMethod{t.Auth}, HostKeyCallback: cb}
-	conn, err := net.DialTimeout("tcp", t.Addr, tcpTimeout)
-	if err != nil {
-		return nil, err
-	}
-	c, err = handshake(conn, t.Addr, cfg, handshakeTimeout)
+	c, err = connect(t.Addr, t.Proxy, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -158,10 +155,11 @@ func (p *Pool) Has(name string) bool {
 
 func (p *Pool) Drop(name string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if c := p.conns[name]; c != nil {
+	c := p.conns[name]
+	delete(p.conns, name)
+	p.mu.Unlock()
+	if c != nil { // outside the lock: closing a proxied connection waits for its command to exit
 		c.Close()
-		delete(p.conns, name)
 	}
 }
 
@@ -323,8 +321,8 @@ func (p *Pool) Put(t Target, r io.Reader, remote string) (int64, error) {
 	return n, err
 }
 
-// FetchHostKey connects just far enough to learn the server's host key.
-func FetchHostKey(addr string) (ssh.PublicKey, error) {
+// FetchHostKey connects just far enough to learn the server's host key; proxy is as in Target.
+func FetchHostKey(addr, proxy string) (ssh.PublicKey, error) {
 	var key ssh.PublicKey
 	errGot := errors.New("got key")
 	cfg := &ssh.ClientConfig{
@@ -333,11 +331,7 @@ func FetchHostKey(addr string) (ssh.PublicKey, error) {
 			return errGot
 		},
 	}
-	conn, err := net.DialTimeout("tcp", addr, tcpTimeout)
-	if err != nil {
-		return nil, err
-	}
-	c, err := handshake(conn, addr, cfg, handshakeTimeout)
+	c, err := connect(addr, proxy, cfg)
 	if c != nil {
 		c.Close()
 	}
