@@ -2,10 +2,12 @@ package sshconn
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,12 +56,13 @@ func (a proxyAddr) String() string { return string(a) }
 
 // proxyConn is a net.Conn over a proxy command's stdin and stdout. Closing it kills the command.
 type proxyConn struct {
-	cmd    *exec.Cmd
-	r, w   *os.File // the command's stdout and stdin
-	addr   proxyAddr
-	stderr tail
-	done   chan struct{} // closed once the command is reaped
-	err    error         // its exit, valid after done
+	cmd           *exec.Cmd
+	kill, release func()   // from startCommand
+	r, w          *os.File // the command's stdout and stdin
+	addr          proxyAddr
+	stderr        tail
+	done          chan struct{} // closed once the command is reaped
+	err           error         // its exit, valid after done
 
 	once     sync.Once
 	killed   atomic.Bool // Close found the command still running
@@ -83,7 +86,7 @@ func proxyDial(addr, command string) (net.Conn, error) {
 	c.cmd = shellCommand(command)
 	c.cmd.Stdin, c.cmd.Stdout, c.cmd.Stderr = inR, outW, &c.stderr
 	c.cmd.WaitDelay = time.Second // a grandchild holding stderr open cannot stall Wait
-	err = c.cmd.Start()
+	c.kill, c.release, err = startCommand(c.cmd)
 	inR.Close() // the child has its own copies
 	outW.Close()
 	if err != nil {
@@ -112,7 +115,8 @@ func (c *proxyConn) ioErr(err error) error {
 	return err
 }
 
-// Close kills the command (and, on unix, its process group) and waits for it to be reaped.
+// Close kills the command (with its process group on unix, its job on Windows) and waits for it
+// to be reaped.
 func (c *proxyConn) Close() error {
 	c.once.Do(func() {
 		c.mu.Lock()
@@ -124,8 +128,9 @@ func (c *proxyConn) Close() error {
 		case <-c.done:
 		default:
 			c.killed.Store(true)
-			killCommand(c.cmd)
+			c.kill()
 		}
+		c.release()
 		c.w.Close()
 		c.r.Close()
 		select {
@@ -168,13 +173,17 @@ func (c *proxyConn) explain(err error) error {
 	}
 	select {
 	case <-c.done:
-		if !c.killed.Load() && c.err != nil {
-			return fmt.Errorf("%w; proxy_command: %v", err, c.err)
-		}
-		if !c.killed.Load() {
-			return fmt.Errorf("%w; proxy_command exited", err)
-		}
 	default:
+		return err
+	}
+	// Close may have killed a command that had already exited but was not reaped yet: a unix
+	// exit code (not -1, i.e. not a signal) still shows it ended on its own.
+	var ee *exec.ExitError
+	switch {
+	case c.err != nil && (!c.killed.Load() || runtime.GOOS != "windows" && errors.As(c.err, &ee) && ee.ExitCode() >= 0):
+		return fmt.Errorf("%w; proxy_command: %v", err, c.err)
+	case !c.killed.Load():
+		return fmt.Errorf("%w; proxy_command exited", err)
 	}
 	return err
 }

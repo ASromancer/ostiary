@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/ASromancer/ostiary/internal/hosts"
+	"github.com/ASromancer/ostiary/internal/paths"
 	"github.com/ASromancer/ostiary/internal/vault"
 )
 
@@ -81,8 +83,11 @@ func TestProxyCommandNeedsApprovedConfig(t *testing.T) {
 	if r.OK || len(r.Stages) < 2 || !strings.Contains(r.Stages[len(r.Stages)-1].Err, "proxied-"+px.Host) {
 		t.Fatalf("approved proxy_command did not run: %+v", r)
 	}
-	if r := h.exec(ExecArgs{Cmd: "true"}); r.Exit == 0 {
+	if r := h.exec(ExecArgs{Cmd: "true"}); r.Exit == 0 || !strings.Contains(r.Msg+r.Output, "proxied-"+px.Host) {
 		t.Fatalf("exec went around the proxy: %+v", r)
+	}
+	if m := h.d.adminMessage(&AdminArgs{Op: "host-set", Name: "web1", Host: &px}, nil); !strings.Contains(m, `proxy_command="echo proxied-%h 1>&2"`) {
+		t.Fatalf("the host-set dialog must show the proxy_command: %s", m)
 	}
 
 	h.call("Lock", &Empty{}, &Empty{})
@@ -101,6 +106,9 @@ func TestProxyCommandNeedsApprovedConfig(t *testing.T) {
 	if _, err := h.d.proxy(&px); err == nil {
 		t.Fatal("unapproved config: proxy allowed")
 	}
+	if err := h.call("Begin", &BeginArgs{Op: "trust", Name: "web1"}, &tr); err == nil || !strings.Contains(err.Error(), "approved config") {
+		t.Fatalf("trust must not run a proxy_command from an unapproved config: %v", err)
+	}
 	h.d.mu.Lock()
 	h.d.userOnly = false
 	h.d.mu.Unlock()
@@ -109,6 +117,31 @@ func TestProxyCommandNeedsApprovedConfig(t *testing.T) {
 	}
 	if p, err := h.d.proxy(&hosts.Host{Host: "x"}); p != "" || err != nil {
 		t.Fatalf("no proxy_command: %q %v", p, err)
+	}
+}
+
+// The daemon loaded an edited hosts.toml (e.g. at a restart), then the file was put back to the
+// approved bytes before unlock: the config in use is still unapproved.
+func TestUnlockChecksTheLoadedConfig(t *testing.T) {
+	h := setup(t) // locked, approved config loaded
+	orig, err := os.ReadFile(paths.Hosts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(paths.Hosts(), append(append([]byte{}, orig...), "\n[hosts.extra]\nhost = \"x\"\nproxy_command = \"touch pwned\"\n"...), 0o600)
+	if err := h.d.loadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(paths.Hosts(), orig, 0o600)
+	if err := h.call("Unlock", &UnlockArgs{Pass: "pw"}, &Empty{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, _, userOnly := h.d.snapshot()
+	if !userOnly {
+		t.Fatal("unlock trusted a loaded config that was never approved")
+	}
+	if _, err := h.d.proxy(cfg.Hosts["extra"]); err == nil {
+		t.Fatal("proxy_command of an unapproved loaded config allowed")
 	}
 }
 

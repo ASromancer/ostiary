@@ -47,10 +47,13 @@ type Daemon struct {
 	data     *vault.Data // nil while locked
 	master   *[32]byte
 	salt     []byte
-	userOnly bool // config on disk differs from the approved hash
-	jobs     map[int]*sshconn.Job
-	tunnels  map[int]*tunnelEntry
-	checks   map[string]CheckInfo // last connection check per host, in memory (guarded by mu)
+	userOnly bool // config on disk, or the one loaded in cfg, differs from the approved hash
+	// loadedHash is HashConfigBytes of the files cfg was parsed from: the file on disk may have
+	// been put back since, so only this says whether the config in use is the approved one.
+	loadedHash string
+	jobs       map[int]*sshconn.Job
+	tunnels    map[int]*tunnelEntry
+	checks     map[string]CheckInfo // last connection check per host, in memory (guarded by mu)
 
 	q      *approval.Queue
 	human  humanok.Confirmer
@@ -240,7 +243,7 @@ func (d *Daemon) loadConfigBytes(hb, rb []byte) error {
 		return err
 	}
 	d.mu.Lock()
-	d.cfg, d.engine = cfg, eng
+	d.cfg, d.engine, d.loadedHash = cfg, eng, HashConfigBytes(hb, rb)
 	d.mu.Unlock()
 	d.pruneTunnels()
 	return nil
@@ -327,7 +330,7 @@ func (d *Daemon) unlockData(key *[32]byte, salt []byte) error {
 		d.data.Wipe()
 	}
 	d.data, d.master, d.salt = data, key, salt
-	d.userOnly = data.ConfigHash != ConfigHash()
+	d.userOnly = data.ConfigHash != ConfigHash() || data.ConfigHash != d.loadedHash
 	if d.userOnly {
 		log.Print("hosts.toml/rules.toml changed since last approval: refusing agent requests until 'ostiary reload'")
 	}

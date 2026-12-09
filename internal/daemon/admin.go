@@ -315,9 +315,20 @@ func (d *Daemon) admin(a *AdminArgs, data any, r *AdminReply) error {
 		if tk == nil || tk.hash != approvedHash {
 			return errors.New("cấu hình đã thay đổi sau khi bạn xem — hãy xem lại")
 		}
+		old, _, _, _ := d.snapshot()
 		if err := d.loadConfigBytes(hb, rb); err != nil {
 			return err
 		}
+		cfg, _, _, _ := d.snapshot()
+		var changed []string // a pooled connection must not outlive its address, user, key or proxy
+		if old != nil {
+			for name, h := range old.Hosts {
+				if n := cfg.Hosts[name]; n == nil || hostSig(n) != hostSig(h) {
+					changed = append(changed, name)
+				}
+			}
+		}
+		d.dropConns(changed...)
 		authNow = d.reloadAuth()
 	}
 	if a.Op == "trust" {
@@ -378,6 +389,7 @@ func (d *Daemon) admin(a *AdminArgs, data any, r *AdminReply) error {
 		}
 		d.cfg = cfg
 		d.data.ConfigHash = ConfigHash()
+		d.loadedHash = d.data.ConfigHash
 		saveApproved()
 		r.Out = "saved " + paths.Hosts()
 	case "key-gen":

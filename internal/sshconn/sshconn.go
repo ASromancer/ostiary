@@ -155,10 +155,11 @@ func (p *Pool) Has(name string) bool {
 
 func (p *Pool) Drop(name string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if c := p.conns[name]; c != nil {
+	c := p.conns[name]
+	delete(p.conns, name)
+	p.mu.Unlock()
+	if c != nil { // outside the lock: closing a proxied connection waits for its command to exit
 		c.Close()
-		delete(p.conns, name)
 	}
 }
 

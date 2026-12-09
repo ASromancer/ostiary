@@ -141,4 +141,13 @@ host = "10.0.0.5"
 	if _, err := LoadBytes([]byte("[hosts.x]\nhost = \"h\"\nproxy_command = \"nc %r\"\n"), "hosts.toml"); err == nil {
 		t.Fatal("unknown escape accepted")
 	}
+	for _, bad := range []string{"a;touch x", "$(id)", "a b", "`id`"} { // %h is pasted into a shell line
+		h := &Host{Host: bad, ProxyCommand: "nc %h %p"}
+		if err := h.Validate(); err == nil {
+			t.Errorf("host %q accepted with proxy_command", bad)
+		}
+	}
+	if err := (&Host{Host: "fe80::1", ProxyCommand: "nc %h %p"}).Validate(); err != nil {
+		t.Fatal(err)
+	}
 }

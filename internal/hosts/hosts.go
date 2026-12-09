@@ -126,6 +126,13 @@ func (h *Host) Validate() error {
 		h.Tunnels[i] = n
 	}
 	h.ProxyCommand = strings.TrimSpace(h.ProxyCommand)
+	unsafe := func(r rune) bool {
+		return !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || strings.ContainsRune(".-_:", r))
+	}
+	if h.ProxyCommand != "" && strings.ContainsFunc(h.Host, unsafe) {
+		// %h goes into a shell command line unquoted (OpenSSH also refuses such names)
+		return fmt.Errorf("host %q: with proxy_command, use only letters, digits and . - _ :", h.Host)
+	}
 	_, err := h.ProxyCmd()
 	return err
 }

@@ -21,7 +21,7 @@ func gone(pid int) bool {
 }
 
 func TestProxyKilledOnHandshakeTimeout(t *testing.T) {
-	handshakeTimeout = 300 * time.Millisecond
+	handshakeTimeout = time.Second // room for the helper to start and record its pid
 	t.Cleanup(func() { handshakeTimeout = 20 * time.Second })
 	h, out := proxyHost(t, "hang", "")
 	pool := NewPool(t.TempDir() + "/kh")
