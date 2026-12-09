@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/ASromancer/ostiary/internal/hosts"
+	"github.com/ASromancer/ostiary/internal/vault"
 )
 
 func (h *harness) check(method, host string) CheckReply {
@@ -61,6 +62,53 @@ func TestCheckLockedVault(t *testing.T) {
 	r := h.check("Check", "web1")
 	if r.OK || len(r.Stages) != 3 || r.Stages[1].Stage != "hostkey" || !r.Stages[1].OK || r.Stages[2].Err != "vault đang khóa" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A proxy_command runs only from an approved config, and a proxied host never falls back to a direct dial.
+func TestProxyCommandNeedsApprovedConfig(t *testing.T) {
+	h := unlocked(t)
+	cfg, _, _, _ := h.d.snapshot()
+	px := *cfg.Hosts["web1"]
+	px.ProxyCommand = "echo proxied-%h 1>&2" // exits without speaking SSH: the check must fail, with its stderr
+	var br BeginReply
+	h.call("Begin", &BeginArgs{Op: "host-set", Name: "web1"}, &br)
+	var ar AdminReply
+	if err := h.call("Admin", &AdminArgs{Ticket: br.Ticket, Code: h.lastCode(), Op: "host-set", Name: "web1", Host: &px}, &ar); err != nil {
+		t.Fatal(err)
+	}
+	r := h.check("HostCheck", "web1")
+	if r.OK || len(r.Stages) < 2 || !strings.Contains(r.Stages[len(r.Stages)-1].Err, "proxied-"+px.Host) {
+		t.Fatalf("approved proxy_command did not run: %+v", r)
+	}
+	if r := h.exec(ExecArgs{Cmd: "true"}); r.Exit == 0 {
+		t.Fatalf("exec went around the proxy: %+v", r)
+	}
+
+	h.call("Lock", &Empty{}, &Empty{})
+	r = h.check("HostCheck", "web1")
+	if r.OK || len(r.Stages) != 1 || r.Stages[0].Code != "proxy" {
+		t.Fatalf("locked vault: want the proxy refused without dialing, got %+v", r)
+	}
+	var tr BeginReply
+	if err := h.call("Begin", &BeginArgs{Op: "trust", Name: "web1"}, &tr); err == nil || !strings.Contains(err.Error(), "approved config") {
+		t.Fatalf("trust must not run an unapproved proxy_command: %v", err)
+	}
+
+	h.d.mu.Lock()
+	h.d.data, h.d.userOnly = &vault.Data{}, true // unlocked, but hosts.toml changed since approval
+	h.d.mu.Unlock()
+	if _, err := h.d.proxy(&px); err == nil {
+		t.Fatal("unapproved config: proxy allowed")
+	}
+	h.d.mu.Lock()
+	h.d.userOnly = false
+	h.d.mu.Unlock()
+	if p, err := h.d.proxy(&px); err != nil || p != "echo proxied-"+px.Host+" 1>&2" {
+		t.Fatalf("approved: %q %v", p, err)
+	}
+	if p, err := h.d.proxy(&hosts.Host{Host: "x"}); p != "" || err != nil {
+		t.Fatalf("no proxy_command: %q %v", p, err)
 	}
 }
 

@@ -429,6 +429,7 @@ func hostFlags(fs *flag.FlagSet, h *hosts.Host) (allow, deny *multi) {
 	fs.StringVar(&h.Profile, "profile", h.Profile, "readonly|strict|standard|full")
 	fs.BoolVar(&h.Agent, "agent", h.Agent, "visible to agents")
 	fs.StringVar(&h.Description, "desc", h.Description, "description shown to agents")
+	fs.StringVar(&h.ProxyCommand, "proxy-command", h.ProxyCommand, `local command carrying the SSH connection on its stdin/stdout, like OpenSSH ProxyCommand (%h host, %p port; "" removes it)`)
 	allow, deny = &multi{}, &multi{}
 	fs.Var(allow, "allow", "pattern lowered to read (repeatable; replaces the list)")
 	fs.Var(deny, "deny", "pattern raised to forbidden (repeatable; replaces the list)")
@@ -463,7 +464,7 @@ func cmdHost(args []string) int {
 			return 2
 		}
 		if len(pos) != 1 {
-			return errf(2, "usage: ostiary host %s <name> [--host H --user U --port P --key K --profile P --agent --desc D --allow PAT --deny PAT]", sub)
+			return errf(2, "usage: ostiary host %s <name> [--host H --user U --port P --key K --profile P --agent --desc D --allow PAT --deny PAT --proxy-command CMD]", sub)
 		}
 		name := pos[0]
 		if sub == "add" && cfg.Hosts[name] != nil {

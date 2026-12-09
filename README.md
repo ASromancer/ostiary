@@ -200,6 +200,23 @@ The daemon reads `hosts.toml` and `rules.toml` only at startup and on `ostiary r
 
 Each approved `host-set`, `host-rm`, `reload` and `init` also saves a copy of both files in `~/.local/state/ostiary/approved/` (mode 0600). The UI's "Đọc lại cấu hình" confirm shows what changed since that copy, as a coloured diff, before you approve it. The copy only counts if it matches the hash in the vault (otherwise no diff is shown), and the reload approves exactly the files that were diffed: if either file changes between the diff and your approval, the reload is refused and you review again.
 
+## Reaching a host through a proxy (`proxy_command`)
+
+A host that is not routable from this machine (for example one on a second tailnet served by a userspace `tailscaled`) can be reached through a local command, like OpenSSH's `ProxyCommand`:
+
+```toml
+[hosts.app1]
+host = "100.111.95.8"
+user = "root"
+key = "app1-agent"
+agent = true
+proxy_command = "tailscale --socket=/run/user/1000/ts-personal.sock nc %h %p"
+```
+
+The command runs on this machine through `/bin/sh -c` (`cmd.exe /c` on Windows) with `%h` and `%p` replaced by `host` and `port` (`%%` is a literal `%`; any other `%` escape is rejected). Its stdin and stdout carry the SSH connection; what it prints on stderr is added to the connection error. It is killed when the connection closes or the handshake times out. For a SOCKS5 proxy, use e.g. `nc -X 5 -x localhost:1055 %h %p`. The host key is still checked against the real `host:port` (`100.111.95.8:22`), never the proxy, so `known_hosts` entries do not change. Every connection path uses it: commands, jobs, file transfer, tunnels, `ostiary check` and `ostiary host trust`. Set it with `ostiary host add|edit <name> --proxy-command '...'` (`--proxy-command ''` removes it) or in the UI host form.
+
+Because it starts a local process, a `proxy_command` only runs from a configuration you approved: while the vault is locked, or while `hosts.toml` differs from what you last approved, a host with a `proxy_command` cannot be connected to (not even by `check` or `host trust`) until you unlock and run `ostiary reload`. The approval dialog for `host-set` shows the command.
+
 ## Approvals
 
 Approvals and admin operations (key generation, host edits, ...) are confirmed through your operating system's authentication dialog, opened by the daemon itself:

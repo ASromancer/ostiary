@@ -62,7 +62,13 @@ func (d *Daemon) check(name string, h *hosts.Host, agent string, r *CheckReply) 
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 	start := time.Now()
-	st := d.pool.Check(ctx, t, noAuth)
+	var st []sshconn.Stage
+	if p, perr := d.proxy(h); perr != nil { // never fall back to a direct dial for a proxied host
+		st = []sshconn.Stage{{Stage: "tcp", Code: "proxy", Err: perr.Error()}}
+	} else {
+		t.Proxy = p
+		st = d.pool.Check(ctx, t, noAuth)
+	}
 	r.At, r.Stages, r.OK = time.Now(), st, st[len(st)-1].OK && len(st) == 4
 	d.mu.Lock()
 	d.checks[name] = r.CheckInfo

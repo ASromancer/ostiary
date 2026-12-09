@@ -31,6 +31,9 @@ type Host struct {
 	Deny        []string `toml:"deny,omitempty" json:"deny,omitempty"`
 	// Tunnels is the allow-list of host:port targets, as seen from the SSH server, an agent may ask to forward.
 	Tunnels []string `toml:"tunnels,omitempty" json:"tunnels,omitempty"`
+	// ProxyCommand, like OpenSSH's ProxyCommand, is a local command whose stdin/stdout carry the SSH
+	// connection instead of a TCP dial; %h and %p are the host and port, %% a literal %.
+	ProxyCommand string `toml:"proxy_command,omitempty" json:"proxy_command,omitempty"`
 }
 
 func (h *Host) Addr() string {
@@ -39,6 +42,37 @@ func (h *Host) Addr() string {
 		port = 22
 	}
 	return net.JoinHostPort(h.Host, strconv.Itoa(port))
+}
+
+// ProxyCmd returns proxy_command with %h, %p and %% substituted; "" when unset.
+func (h *Host) ProxyCmd() (string, error) {
+	if h.ProxyCommand == "" {
+		return "", nil
+	}
+	host, port, _ := net.SplitHostPort(h.Addr())
+	var b strings.Builder
+	for i := 0; i < len(h.ProxyCommand); i++ {
+		c := h.ProxyCommand[i]
+		if c != '%' {
+			b.WriteByte(c)
+			continue
+		}
+		i++
+		if i == len(h.ProxyCommand) {
+			return "", errors.New("proxy_command ends with a lone %")
+		}
+		switch h.ProxyCommand[i] {
+		case 'h':
+			b.WriteString(host)
+		case 'p':
+			b.WriteString(port)
+		case '%':
+			b.WriteByte('%')
+		default:
+			return "", fmt.Errorf("proxy_command: unknown escape %%%c (only %%h, %%p and %%%% are supported)", h.ProxyCommand[i])
+		}
+	}
+	return b.String(), nil
 }
 
 func (h *Host) EffectiveProfile() string {
@@ -91,7 +125,9 @@ func (h *Host) Validate() error {
 		}
 		h.Tunnels[i] = n
 	}
-	return nil
+	h.ProxyCommand = strings.TrimSpace(h.ProxyCommand)
+	_, err := h.ProxyCmd()
+	return err
 }
 
 // NormalizeTarget trims a tunnel target and lowercases its host. It must be host:port, port 1-65535, no spaces.

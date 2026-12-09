@@ -892,6 +892,7 @@ const CHECK_WHY = { // failure code -> short Vietnamese explanation
   "handshake-timeout": "máy nhận kết nối nhưng không trả lời SSH",
   auth: "sai user, key hoặc mật khẩu?",
   exec: "đăng nhập được nhưng không chạy được lệnh",
+  proxy: "proxy_command chỉ chạy khi vault mở và cấu hình đã được duyệt (Đọc lại cấu hình)",
 };
 const CHECK_HINT = {
   tcp: "Kiểm tra địa chỉ/port, firewall, VPN.",
@@ -1305,7 +1306,9 @@ async function openHostDrawer(name, h) {
     const host = v.slice(0, i), port = v.slice(i + 1);
     return i < 1 || !/^[A-Za-z0-9._:\[\]-]+$/.test(host) || !/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535;
   };
-  form.append(fName, row, fUser, fKey, fProf, fAgent, fDesc, fAllow, fDeny, fTun);
+  const iProxy = mkInput("text", h ? h.proxy_command || "" : "", "vd: tailscale --socket=/run/user/1000/ts.sock nc %h %p");
+  const fProxy = field("Proxy command (tùy chọn)", iProxy, "Lệnh chạy trên máy này, nối SSH qua stdin/stdout như ProxyCommand của OpenSSH (%h = địa chỉ, %p = port). Để trống = kết nối thẳng.");
+  form.append(fName, row, fUser, fKey, fProf, fAgent, fDesc, fAllow, fDeny, fTun, fProxy);
   if (name) layer.body.appendChild(checkSection(name));
   layer.body.appendChild(form);
   let dirty = false;
@@ -1338,6 +1341,7 @@ async function openHostDrawer(name, h) {
       host: iHost.value.trim(), port, user: iUser.value.trim(), key: sel.value,
       profile: (prof.querySelector("input:checked") || {}).value || "standard", agent: cb.checked,
       description: iDesc.value.trim(), allow: allow.get(), deny: deny.get(), tunnels: tunnels.get(),
+      proxy_command: iProxy.value.trim(),
     };
     busy(save, async () => {
       const o = await admin("host-set", iName.value.trim(), { host });

@@ -3,6 +3,7 @@ package hosts
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -109,5 +110,35 @@ func TestResolveAndPick(t *testing.T) {
 	}
 	if _, _, msg := c.Pick(nil, "hidden"); msg == "" {
 		t.Fatal("hidden host picked")
+	}
+}
+
+func TestProxyCommandConfig(t *testing.T) {
+	c, err := LoadBytes([]byte(`
+[hosts.app]
+host = "100.111.95.8"
+proxy_command = "  tailscale --socket=/run/user/1000/ts.sock nc %h %p "
+[hosts.plain]
+host = "10.0.0.5"
+`), "hosts.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := c.Hosts["app"].ProxyCmd(); err != nil || p != "tailscale --socket=/run/user/1000/ts.sock nc 100.111.95.8 22" {
+		t.Fatalf("%q %v", p, err)
+	}
+	if c.Hosts["app"].Addr() != "100.111.95.8:22" {
+		t.Fatal("the address must stay the real host")
+	}
+	path := filepath.Join(t.TempDir(), "hosts.toml")
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if n := strings.Count(string(b), "proxy_command"); n != 1 { // omitted for the host without one
+		t.Fatalf("proxy_command written %d times:\n%s", n, b)
+	}
+	if _, err := LoadBytes([]byte("[hosts.x]\nhost = \"h\"\nproxy_command = \"nc %r\"\n"), "hosts.toml"); err == nil {
+		t.Fatal("unknown escape accepted")
 	}
 }

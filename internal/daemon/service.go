@@ -261,6 +261,26 @@ func (s *Service) Exec(a *ExecArgs, r *ExecReply) error {
 	return nil
 }
 
+// proxy returns h's expanded proxy_command. It starts a local process, so only a config the human
+// approved may supply it: refused while the vault is locked (the approved hash is unknown) or
+// hosts.toml differs from what was approved, so a hand-edited file cannot run anything.
+func (d *Daemon) proxy(h *hosts.Host) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.proxyLocked(h)
+}
+
+// proxyLocked is proxy with d.mu held.
+func (d *Daemon) proxyLocked(h *hosts.Host) (string, error) {
+	if h.ProxyCommand == "" {
+		return "", nil
+	}
+	if d.data == nil || d.userOnly {
+		return "", errors.New("proxy_command runs only from an approved config: unlock the vault, and if hosts.toml changed, review it and run 'ostiary reload'")
+	}
+	return h.ProxyCmd()
+}
+
 func (d *Daemon) target(name string, h *hosts.Host) (sshconn.Target, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -268,6 +288,11 @@ func (d *Daemon) target(name string, h *hosts.Host) (sshconn.Target, error) {
 	if d.data == nil {
 		return t, errors.New("vault is locked")
 	}
+	p, err := d.proxyLocked(h)
+	if err != nil {
+		return t, err
+	}
+	t.Proxy = p
 	if pem, ok := d.data.Keys[h.Key]; ok {
 		signer, err := ssh.ParsePrivateKey(pem)
 		if err != nil {

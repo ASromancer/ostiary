@@ -116,7 +116,11 @@ func (s *Service) Begin(a *BeginArgs, r *BeginReply) error {
 		if h == nil {
 			return fmt.Errorf("unknown host %q", a.Name)
 		}
-		key, err := sshconn.FetchHostKey(h.Addr())
+		proxy, err := s.d.proxy(h) // Begin runs before the human approves: only an approved proxy_command
+		if err != nil {
+			return err
+		}
+		key, err := sshconn.FetchHostKey(h.Addr(), proxy)
 		if err != nil {
 			return fmt.Errorf("fetch host key from %s: %w", h.Addr(), err)
 		}
@@ -236,8 +240,12 @@ func (d *Daemon) adminMessage(a *AdminArgs, data any) string {
 				key += " (password)"
 			}
 			d.mu.Unlock()
-			return fmt.Sprintf("save host %s (%s@%s, profile %s, agent access %v, key=%s, allow=%q, deny=%q)",
+			msg := fmt.Sprintf("save host %s (%s@%s, profile %s, agent access %v, key=%s, allow=%q, deny=%q",
 				a.Name, h.User, h.Addr(), h.EffectiveProfile(), h.Agent, key, h.Allow, h.Deny)
+			if h.ProxyCommand != "" { // runs on this machine at every connect: the human must see it
+				msg += fmt.Sprintf(", proxy_command=%q", h.ProxyCommand)
+			}
+			return msg + ")"
 		}
 	}
 	return strings.TrimSpace("ostiary " + a.Op + " " + a.Name)
