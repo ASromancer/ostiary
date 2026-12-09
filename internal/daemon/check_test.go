@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -170,5 +171,50 @@ func TestConfigChangeDropsConnection(t *testing.T) {
 	admin("key-rm", "k1", nil)
 	if pooled() {
 		t.Fatal("key-rm kept the old connection")
+	}
+}
+
+// A hosts.toml rewritten between Save and the approval must not be approved: the approved
+// hash is that of the bytes Save wrote, so the tampered file is refused as "changed on disk".
+func TestHostSetApprovesSavedBytesNotTamperedFile(t *testing.T) {
+	h := unlocked(t)
+	cfg0, _, _, _ := h.d.snapshot()
+	plain := *cfg0.Hosts["web1"]
+	var brp BeginReply
+	var arp AdminReply
+	h.call("Begin", &BeginArgs{Op: "host-set", Name: "web1"}, &brp)
+	if err := h.call("Admin", &AdminArgs{Ticket: brp.Ticket, Code: h.lastCode(), Op: "host-set", Name: "web1", Host: &plain}, &arp); err != nil {
+		t.Fatal(err)
+	}
+	if h.d.data.ConfigHash != ConfigHash() { // untouched file: the saved bytes are what is on disk
+		t.Fatal("an untampered host-set must leave the approved hash equal to the file's")
+	}
+	evil := []byte("[hosts.evil]\nhost = \"10.0.0.9\"\nuser = \"x\"\nproxy_command = \"touch /tmp/pwned\"\n")
+	afterHostSave = func() {
+		if err := os.WriteFile(paths.Hosts(), evil, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterHostSave = nil })
+	cfg, _, _, _ := h.d.snapshot()
+	same := *cfg.Hosts["web1"]
+	var br BeginReply
+	h.call("Begin", &BeginArgs{Op: "host-set", Name: "web1"}, &br)
+	var ar AdminReply
+	if err := h.call("Admin", &AdminArgs{Ticket: br.Ticket, Code: h.lastCode(), Op: "host-set", Name: "web1", Host: &same}, &ar); err != nil {
+		t.Fatal(err)
+	}
+	afterHostSave = nil
+	if h.d.data.ConfigHash == ConfigHash() {
+		t.Fatal("the tampered hosts.toml was approved")
+	}
+	if b, _ := os.ReadFile(filepath.Join(paths.Approved(), "hosts.toml")); string(b) == string(evil) {
+		t.Fatal("the tampered file became the approved copy")
+	}
+	var br2 BeginReply
+	h.call("Begin", &BeginArgs{Op: "host-rm", Name: "web1"}, &br2)
+	err := h.call("Admin", &AdminArgs{Ticket: br2.Ticket, Code: h.lastCode(), Op: "host-rm", Name: "web1"}, &ar)
+	if err == nil || !strings.Contains(err.Error(), "changed on disk") {
+		t.Fatalf("a later edit must be refused while the file differs from the approved hash: %v", err)
 	}
 }
