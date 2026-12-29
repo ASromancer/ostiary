@@ -146,6 +146,42 @@ func globReachesSensitive(pat string) bool {
 var safeVars = map[string]bool{"USER": true, "LOGNAME": true, "PWD": true, "HOSTNAME": true, "SHELL": true}
 
 func evalWord(w *syntax.Word, base int) word {
+	v := literalWord(w, base)
+	// Brace expansion ({a,b}) can assemble any string at runtime. Quoted braces
+	// count too: many commands hand their arguments to another shell.
+	if strings.Contains(v.s, "{") && strings.Contains(v.s, ",") && strings.Contains(v.s, "}") {
+		v.static = false
+	}
+	return v
+}
+
+// braceExpands reports whether this shell may brace-expand w ({a,b}). Only
+// unquoted, unescaped characters take part.
+func braceExpands(w *syntax.Word) bool {
+	var open, comma, closed bool
+	for _, p := range w.Parts {
+		l, ok := p.(*syntax.Lit)
+		if !ok {
+			continue
+		}
+		for i := 0; i < len(l.Value); i++ {
+			switch l.Value[i] {
+			case '\\':
+				i++
+			case '{':
+				open = true
+			case ',':
+				comma = true
+			case '}':
+				closed = true
+			}
+		}
+	}
+	return open && comma && closed
+}
+
+// literalWord is evalWord without the brace expansion guard.
+func literalWord(w *syntax.Word, base int) word {
 	var b strings.Builder
 	static := true
 	for _, p := range w.Parts {
@@ -153,12 +189,7 @@ func evalWord(w *syntax.Word, base int) word {
 			static = false
 		}
 	}
-	s := b.String()
-	// Brace expansion ({a,b}) can assemble any string at runtime.
-	if strings.Contains(s, "{") && strings.Contains(s, ",") && strings.Contains(s, "}") {
-		static = false
-	}
-	return word{s, static, base + int(w.Pos().Offset()), base + int(w.End().Offset())}
+	return word{b.String(), static, base + int(w.Pos().Offset()), base + int(w.End().Offset())}
 }
 
 func evalPart(p syntax.WordPart, b *strings.Builder, inDq bool) bool {
@@ -541,8 +572,10 @@ func (c *classifier) pipe(b *syntax.BinaryCmd, base int) {
 
 // Calls returns the argv of every simple command in cmd, with paths and
 // wrappers (sudo, env, ...) stripped and static "sh -c" scripts expanded.
-// Words that are not static read as "$?". writes reports redirects into
-// real files. Used by agent hooks to spot ssh and ostiary invocations.
+// Words that are not static read as "$?"; unlike Classify, quoted braces are
+// literal here, so a remote command reaches the daemon (which classifies it
+// again) as written. writes reports redirects into real files. Used by agent
+// hooks to spot direct remote shells and ostiary invocations.
 func Calls(cmd string) (calls [][]string, writes bool, err error) {
 	err = calls1(cmd, 0, &calls, &writes)
 	return calls, writes, err
@@ -572,7 +605,10 @@ func calls1(src string, depth int, calls *[][]string, writes *bool) error {
 		}
 		ws := make([]word, len(call.Args))
 		for i, w := range call.Args {
-			ws[i] = evalWord(w, 0)
+			ws[i] = literalWord(w, 0)
+			if braceExpands(w) {
+				ws[i].static = false
+			}
 		}
 		ws, wrapOnly, static := normalize(ws)
 		if ws == nil {
