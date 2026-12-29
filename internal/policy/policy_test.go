@@ -218,3 +218,65 @@ func TestDecide(t *testing.T) {
 		t.Error("Stricter")
 	}
 }
+
+// Bash does brace expansion only on unquoted, unescaped characters.
+func TestCallsBraces(t *testing.T) {
+	cases := []struct {
+		word   string
+		static bool
+	}{
+		{`'print({1, 2})'`, true},
+		{`"print({'a': 1, 'b': 2})"`, true},
+		{"'d = {\n  \"a\": 1,\n}\nprint(d)'", true},
+		{`'{a,b}'`, true},
+		{`$'{a,b}'`, false}, // $'...' is never static
+		{`\{a,b\}`, true},
+		{`\{a,b}`, true},
+		{`{a\,b}`, true},
+		{`{a','b}`, true},
+		{`{a,b'}'`, true},
+		{`{rm,-rf}`, false},
+		{`r{m,}`, false},
+		{`{"rm",-rf}`, false},
+		{`{'a b','c'}`, false},
+		{`x"y"{a,b}'z'`, false},
+	}
+	for _, c := range cases {
+		calls, _, err := Calls("echo " + c.word)
+		if err != nil || len(calls) != 1 || len(calls[0]) != 2 {
+			t.Errorf("Calls(echo %s) = %q, %v", c.word, calls, err)
+			continue
+		}
+		if got := calls[0][1] != "$?"; got != c.static {
+			t.Errorf("Calls(echo %s) static = %v, want %v", c.word, got, c.static)
+		}
+	}
+}
+
+// The daemon keeps treating quoted braces as dynamic: these commands hand the
+// string to something that expands it.
+func TestClassifyQuotedBraces(t *testing.T) {
+	e, err := New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		cmd  string
+		want Level
+	}{
+		{`sh -c '{rm,-rf} /tmp/x'`, Destructive},
+		{`su -c '{"rm",-rf} /tmp/x'`, Destructive},
+		{`sh -c 'for f in {a,b}; do cat $f; done'`, Destructive},
+		{`bash -c "trap '{touch,x} /tmp/y' EXIT"`, Destructive},
+		{`env -S "bash -c '{touch,x} /tmp/y;' /ls"`, Destructive},
+		{`ip netns exec n bash -c '{touch,x} /tmp/y'`, Mutate},
+		{`awk 'BEGIN{system("{touch,x} /tmp/y")}'`, Mutate},
+		// no extra prompt where the command changes state anyway
+		{`docker exec c1 python -c "print({1, 2})"`, Mutate},
+	}
+	for _, c := range cases {
+		if got := e.Classify(c.cmd, nil, nil); got.Level != c.want {
+			t.Errorf("Classify(%q) = %v, want %v (%+v)", c.cmd, got.Level, c.want, got.Reasons)
+		}
+	}
+}
